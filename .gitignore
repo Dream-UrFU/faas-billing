@@ -1,0 +1,59 @@
+# --- Secrets / env ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Node / frontend ---
+node_modules/
+dist/
+build/
+.next/
+.nuxt/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- Go / Java (на случай смены стека) ---
+bin/
+target/
+*.class
+*.exe
+
+# --- Local DB / data ---
+*.sqlite
+*.sqlite3
+*.db
+pgdata/
+data/local/
+
+# --- Logs ---
+logs/
+*.log
+
+# --- IDE ---
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+desktop.ini
