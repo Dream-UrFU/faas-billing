@@ -57,3 +57,6 @@ logs/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# --- Сборка артефактов для облачной папки ---
+artifacts/

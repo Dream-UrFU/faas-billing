@@ -328,6 +328,16 @@ SELECT pg_temp.expect_error(format($$
             '00000000-0000-0000-0000-0000000000e1', 1, 'charge', 1, 0, 1, 1, 0, 1, 0, 0, 0, 1, 1)
 $$, :ev1), '23514', 'дубль начисления в счёт другого периода тоже не проходит');
 
+BEGIN;
+SET CONSTRAINTS ALL IMMEDIATE;
+SELECT pg_temp.expect_error(format($$
+    INSERT INTO charges (event_id, kind, reverses_charge_id, recalculation_id, rating_algo_version)
+    VALUES (%s, 'reversal', %s, '00000000-0000-0000-0000-0000000000d1', 2)
+$$, :ev1, :ch1), '23000', 'сторно без нового начисления не сохраняется: у события не осталось бы действующего начисления');
+ROLLBACK;
+
+-- Пересчёт = одна транзакция: сторно + новая ревизия.
+BEGIN;
 -- Сторно: приложение передаёт только ссылку, суммы с минусом заполняет база.
 INSERT INTO charges (event_id, kind, reverses_charge_id, recalculation_id, rating_algo_version)
 VALUES (:ev1, 'reversal', :ch1, '00000000-0000-0000-0000-0000000000d1', 2);
@@ -357,6 +367,7 @@ INSERT INTO charges (event_id, client_id, invoice_id, tariff_version_id, revisio
 VALUES (:ev1, '00000000-0000-0000-0000-00000000c001', '00000000-0000-0000-0000-0000000001a1',
         '00000000-0000-0000-0000-0000000000e1', 2, 'charge', '00000000-0000-0000-0000-0000000000d1',
         1, 1, 460, 512 * 460, 95, 0.000002, 0.0001, 0.00001, 0.0001, 0.000212, 2);
+COMMIT;
 
 SELECT pg_temp.expect(
     (SELECT count(*) = 1 AND min(revision) = 2 FROM current_charges WHERE event_id = :ev1),
@@ -493,5 +504,15 @@ SELECT pg_temp.expect(
     (SELECT array_agg(v.seq) = array_agg(a.seq)
      FROM audit_verify() v JOIN audit_log a ON a.seq = v.seq AND a.action = 'recalculation.created'),
     'подмена записи обнаружена');
+
+-- Имитация взлома детализации: итоги строк счёта и payload_hash не меняются,
+-- меняется только длительность исходного вызова.
+ALTER TABLE usage_events DISABLE TRIGGER trg_append_only_row;
+UPDATE usage_events SET duration_ms = duration_ms + 1 WHERE invocation_id = 'inv-2';
+ALTER TABLE usage_events ENABLE TRIGGER trg_append_only_row;
+
+SELECT pg_temp.expect(
+    NOT invoice_verify('00000000-0000-0000-0000-0000000001a1'),
+    'подмена длительности вызова в закрытом счёте обнаружена, хотя итоги и payload_hash не изменились');
 
 \echo 'Все проверки пройдены'

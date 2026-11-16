@@ -9,7 +9,7 @@
 --   * дубль события не создаст второе начисление: UNIQUE (function_id, invocation_id);
 --   * у принятого события всегда есть начисление, и по тарифу,
 --     действовавшему в момент вызова;
---   * у события ровно одно действующее начисление; исправление —
+--   * у события ровно одно действующее начисление (проверка при COMMIT); исправление —
 --     только сторно (зеркальная копия с минусом) + новая ревизия;
 --   * события, начисления, версии тарифов и журнал только дописываются;
 --   * тариф нельзя поменять задним числом;
@@ -343,14 +343,25 @@ $$;
 CREATE TRIGGER trg_usage_events_sources BEFORE INSERT ON usage_events
     FOR EACH ROW EXECUTE FUNCTION usage_events_check_sources();
 
--- Принятое событие без начисления не может быть закоммичено.
--- Проверка отложена до COMMIT, чтобы событие и начисление
+-- У каждого принятого события ровно одно действующее начисление
+-- (начисление, у которого нет сторно). Проверяется при COMMIT:
+--   * новое событие без начисления не сохранится;
+--   * сторно без нового начисления (ревизии) в той же транзакции не сохранится.
+-- Проверка отложена, чтобы событие, начисление, сторно и новая ревизия
 -- вставлялись обычными INSERT в одной транзакции.
-CREATE FUNCTION usage_events_require_charge() RETURNS trigger
+CREATE FUNCTION require_one_current_charge() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+    -- у usage_events ключ события в поле id, у charges — в event_id
+    v_event_id bigint := COALESCE(to_jsonb(NEW) ->> 'event_id', to_jsonb(NEW) ->> 'id')::bigint;
+    v_current  integer;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM charges WHERE event_id = NEW.id) THEN
-        RAISE EXCEPTION 'Событие % (%) принято без начисления', NEW.id, NEW.invocation_id
+    SELECT count(*) INTO v_current
+    FROM charges c
+    WHERE c.event_id = v_event_id AND c.kind = 'charge'
+      AND NOT EXISTS (SELECT 1 FROM charges r WHERE r.reverses_charge_id = c.id);
+    IF v_current <> 1 THEN
+        RAISE EXCEPTION 'У события % должно быть ровно одно действующее начисление, сейчас %', v_event_id, v_current
             USING ERRCODE = 'integrity_constraint_violation';
     END IF;
     RETURN NULL;
@@ -575,7 +586,12 @@ CREATE TRIGGER trg_charges_rules BEFORE INSERT ON charges
 CREATE CONSTRAINT TRIGGER trg_usage_events_require_charge
     AFTER INSERT ON usage_events
     DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION usage_events_require_charge();
+    FOR EACH ROW EXECUTE FUNCTION require_one_current_charge();
+
+CREATE CONSTRAINT TRIGGER trg_charges_one_current
+    AFTER INSERT ON charges
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION require_one_current_charge();
 
 -- Действующие начисления: начисления, у которых нет сторно.
 CREATE VIEW current_charges AS
@@ -600,8 +616,24 @@ FROM charges c
 JOIN usage_events e ON e.id = c.event_id
 GROUP BY c.invoice_id, e.function_id, c.tariff_version_id;
 
+-- Хэш детализации счёта: все поля каждого начисления и его исходного события
+-- (длительность, память, cold start, CPU, версия тарифа, компоненты суммы и т.д.)
+-- по порядку id начисления. Изменение любого поля любого вызова меняет хэш,
+-- даже если итоги строк счёта остались прежними.
+CREATE FUNCTION invoice_events_hash(p_invoice_id uuid) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT encode(sha256(convert_to(COALESCE(
+        string_agg(jsonb_build_array(to_jsonb(c), to_jsonb(e))::text, E'
+' ORDER BY c.id),
+        ''), 'UTF8')), 'hex')
+    FROM charges c
+    JOIN usage_events e ON e.id = c.event_id
+    WHERE c.invoice_id = p_invoice_id
+$$;
+
 -- Содержимое счёта, от которого считается content_hash.
 -- content_hash = sha256(invoice_content(...)::text в UTF-8).
+-- Включает строки (агрегаты) и events_hash (детализация до вызовов).
 CREATE FUNCTION invoice_content(p_invoice_id uuid, p_subtotal numeric, p_total numeric) RETURNS jsonb
 LANGUAGE sql STABLE AS $$
     SELECT jsonb_build_object(
@@ -622,6 +654,7 @@ LANGUAGE sql STABLE AS $$
                        'amount',            l.amount::text)
                    ORDER BY l.function_id, l.tariff_version_id)
             FROM invoice_lines l WHERE l.invoice_id = i.id), '[]'::jsonb),
+        'events_hash', invoice_events_hash(i.id),
         'subtotal', p_subtotal::text,
         'total',    p_total::text)
     FROM invoices i WHERE i.id = p_invoice_id
