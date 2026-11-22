@@ -1,0 +1,91 @@
+"""Сборка приложения FastAPI.
+
+Запуск: uvicorn --factory faas_billing.api.main:create_app
+Фабрика вместо глобального app: импорт модуля не читает настройки и ничего не подключает,
+поэтому тесты собирают приложение со своими настройками и заглушками.
+"""
+
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from functools import partial
+
+import structlog
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+
+from faas_billing.api.errors import install_error_handlers
+from faas_billing.api.routers import health
+from faas_billing.config import Settings, get_settings
+from faas_billing.obs import HTTP_REQUEST_DURATION, configure_logging, get_logger
+from faas_billing.queue.connection import connect_nats, ping_nats
+from faas_billing.storage.db import create_engine, ping_database
+
+log = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Соединения с PostgreSQL и NATS создаются один раз при старте и закрываются при остановке."""
+    settings: Settings = app.state.settings
+    engine = create_engine(settings.database_url, settings.db_pool_size)
+    nc = await connect_nats(settings.nats_url, name="faas-billing-api")
+    app.state.engine = engine
+    app.state.nats = nc
+    app.state.probes = {
+        "postgres": partial(ping_database, engine),
+        "nats": partial(ping_nats, nc),
+    }
+    log.info("api_started")
+    try:
+        yield
+    finally:
+        await nc.drain()
+        await engine.dispose()
+        log.info("api_stopped")
+
+
+async def request_context(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    """request_id в логах и заголовке ответа, время запроса в метрике."""
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+    structlog.contextvars.clear_contextvars()
+    structlog.contextvars.bind_contextvars(request_id=request_id)
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed = time.perf_counter() - started
+    route = getattr(request.scope.get("route"), "path", "unmatched")
+    HTTP_REQUEST_DURATION.labels(route, str(response.status_code)).observe(elapsed)
+    response.headers["X-Request-ID"] = request_id
+    log.info(
+        "http_request",
+        method=request.method,
+        route=route,
+        status=response.status_code,
+        duration_ms=round(elapsed * 1000, 1),
+    )
+    return response
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level, settings.log_format)
+    app = FastAPI(
+        title="FaaS-биллинг",
+        version="0.1.0",
+        description="Бэкенд MVP биллинга FaaS-функций. Контракт: docs/API_CONTRACT.md.",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type", "X-Actor"],
+    )
+    app.middleware("http")(request_context)
+    install_error_handlers(app)
+    app.include_router(health.router)
+    return app

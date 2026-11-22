@@ -1,0 +1,83 @@
+[project]
+name = "faas-billing"
+version = "0.1.0"
+description = "MVP биллинга FaaS-функций: приём событий, тарификация, отчёты"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic>=2",
+    "pydantic-settings",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg",
+    "alembic",
+    "nats-py",
+    "structlog",
+    "prometheus-client",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "httpx",
+    "testcontainers",
+    "ruff",
+    "mypy",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/faas_billing"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+# В docs лежат документы команды с примерами кода, ruff их не переформатирует.
+extend-exclude = ["docs", "db"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",   # pycodestyle, pyflakes
+    "I",             # порядок импортов
+    "B",             # bugbear
+    "UP",            # pyupgrade
+    "N",             # имена
+    "DTZ",           # запрет наивных datetime
+    "ASYNC",         # ошибки в async-коде
+    "SIM", "C4", "PIE", "RUF",
+    "PT",            # стиль pytest
+    "T20",           # print только там, где разрешено явно
+    "TID",           # запрещённые API (см. banned-api ниже)
+]
+# Комментарии и тексты на русском: кириллические «а», «о», «с» не опечатки.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"decimal.Decimal.from_float".msg = "Decimal создаётся только из str или int"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+# У testcontainers нет аннотаций типов.
+module = ["testcontainers.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: нужен Docker (testcontainers с PostgreSQL и NATS)",
+]
