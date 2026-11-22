@@ -30,12 +30,6 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# --- Go / Java (на случай смены стека) ---
-bin/
-target/
-*.class
-*.exe
-
 # --- Local DB / data ---
 *.sqlite
 *.sqlite3
