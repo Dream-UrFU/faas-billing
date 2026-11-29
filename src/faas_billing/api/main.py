@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from faas_billing.api.errors import install_error_handlers
-from faas_billing.api.routers import events, health
+from faas_billing.api.routers import events, functions, health, plans, usage
 from faas_billing.config import Settings, get_settings
 from faas_billing.obs import HTTP_REQUEST_DURATION, configure_logging, get_logger
 from faas_billing.queue.codec import max_message_bytes
@@ -100,4 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     app.include_router(health.router)
     app.include_router(events.router)
+    app.include_router(usage.router)
+    app.include_router(functions.router)
+    app.include_router(plans.router)
     return app

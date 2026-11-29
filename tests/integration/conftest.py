@@ -9,12 +9,16 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from alembic import command
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
+from faas_billing.api.main import create_app
+from faas_billing.config import Settings
 from faas_billing.storage.tables import ALL_TABLES
 from tests.integration.support import alembic_config
 
@@ -60,3 +64,25 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
         await conn.execute(text(f"TRUNCATE {', '.join(ALL_TABLES)} RESTART IDENTITY CASCADE"))
     yield db
     await db.dispose()
+
+
+@pytest.fixture
+def api_app(engine: AsyncEngine, database_url: str) -> FastAPI:
+    """Приложение на настоящей БД. Эндпоинтам 1–16, кроме приёма, очередь не нужна,
+    поэтому lifespan не запускается, а движок кладётся в app.state напрямую."""
+    settings = Settings(
+        _env_file=None,
+        database_url=database_url,
+        nats_url="nats://not-used:4222",
+        log_format="console",
+    )
+    app = create_app(settings)
+    app.state.engine = engine
+    return app
+
+
+@pytest.fixture
+async def api(api_app: FastAPI) -> AsyncIterator[AsyncClient]:
+    transport = ASGITransport(app=api_app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client

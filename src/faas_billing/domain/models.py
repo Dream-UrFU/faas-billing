@@ -6,7 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
-from faas_billing.pricing import Tariff, Usage
+from faas_billing.pricing import CostBreakdown, Tariff, Usage
 
 # Ключ дедупликации: (function_id, invocation_id).
 EventKey = tuple[UUID, str]
@@ -136,3 +136,61 @@ class TariffVersion:
     tariff: Tariff
     created_at: datetime
     created_by: str
+
+
+class VersionStatus(StrEnum):
+    SCHEDULED = "scheduled"  # ещё не действует
+    ACTIVE = "active"  # действует сейчас
+    ARCHIVED = "archived"  # заменена следующей
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Plan:
+    id: UUID
+    name: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PlanWithVersions:
+    plan: Plan
+    versions: tuple[TariffVersion, ...]  # по возрастанию номера
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PlanRef:
+    """План в ответах о функциях: version — номер действующей сейчас версии."""
+
+    id: UUID
+    name: str
+    version: int | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FunctionView:
+    id: UUID
+    name: str
+    plan: PlanRef
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RatedEventView:
+    """Принятое событие с версией тарифа и стоимостью (эндпоинт 6)."""
+
+    event: EventData
+    plan_version: int
+    cost: Decimal
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UsageTotals:
+    """Суммы часового агрегата за период. Стоимость — точная, округляется при показе."""
+
+    calls: int
+    cold_calls: int
+    duration_ms_sum: int
+    gb_seconds: Decimal
+    vcpu_seconds: Decimal
+    cost: CostBreakdown
+    updated_at: datetime | None
