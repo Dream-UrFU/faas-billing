@@ -65,11 +65,11 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
+files = ["src", "tests", "migrations"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-# У testcontainers нет аннотаций типов.
+# testcontainers и его зависимости частично без аннотаций типов.
 module = ["testcontainers.*"]
 ignore_missing_imports = true
 

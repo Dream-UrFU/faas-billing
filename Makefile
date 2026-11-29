@@ -1,5 +1,5 @@
 # Короткие команды разработки. На Windows без make те же команды есть в README.md.
-.PHONY: install up down lint format typecheck test check run-api
+.PHONY: install up down migrate seed lint format typecheck test check run-api
 
 install:
 	uv sync
@@ -10,6 +10,14 @@ up:
 
 down:
 	docker compose down
+
+# Применить миграции схемы БД.
+migrate:
+	uv run alembic upgrade head
+
+# План Standard (версии 1–3) и две функции; ключи печатаются один раз.
+seed:
+	uv run python -m faas_billing.seed
 
 lint:
 	uv run ruff check .

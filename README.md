@@ -20,6 +20,8 @@ Python 3.12 и зависимости ставит uv. На Windows `make` об�
 | Установить зависимости | `make install` | `uv sync` |
 | Поднять PostgreSQL и NATS | `make up` | `docker compose up -d --wait` |
 | Остановить их | `make down` | `docker compose down` |
+| Применить миграции | `make migrate` | `uv run alembic upgrade head` |
+| Начальные данные | `make seed` | `uv run python -m faas_billing.seed` |
 | Линтер и формат | `make lint` | `uv run ruff check .` и `uv run ruff format --check .` |
 | Отформатировать | `make format` | `uv run ruff format .` и `uv run ruff check --fix .` |
 | Типы | `make typecheck` | `uv run mypy` |
