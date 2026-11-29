@@ -1,7 +1,17 @@
-# Окружение для разработки: PostgreSQL и NATS JetStream.
-# API и воркер запускаются локально через uv (команды в README.md).
-# Прод-конфигурация с Caddy будет в deploy/docker-compose.prod.yml (этап 7).
+# Локальное окружение.
+#   docker compose up -d --wait                 только PostgreSQL и NATS, API и воркер через uv
+#   docker compose --profile app up -d --build  всё в контейнерах: миграции, API, воркер
+# Прод-конфигурация с Caddy: deploy/docker-compose.prod.yml.
 name: faas-billing
+
+x-app: &app
+  build: .
+  image: faas-billing:local
+  environment:
+    DATABASE_URL: postgresql+asyncpg://billing:billing@postgres:5432/billing
+    NATS_URL: nats://nats:4222
+    LOG_FORMAT: console
+  profiles: ["app"]
 
 services:
   postgres:
@@ -34,6 +44,34 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "faas_billing.worker"]
+    ports:
+      - "${WORKER_METRICS_PORT:-9100}:9100"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
 
 volumes:
   pgdata:

@@ -1,5 +1,7 @@
 # Короткие команды разработки. На Windows без make те же команды есть в README.md.
-.PHONY: install up down migrate seed lint format typecheck test check run-api run-worker reconcile loadgen
+.PHONY: install up down migrate seed lint format typecheck test check image ci run-api run-worker reconcile loadgen
+
+IMAGE ?= faas-billing:ci
 
 install:
 	uv sync
@@ -35,6 +37,13 @@ test:
 
 # Всё, что должно быть зелёным перед коммитом.
 check: lint typecheck test
+
+image:
+	docker build -t $(IMAGE) .
+
+# Все проверки CI одной целью: ruff check, ruff format --check, mypy, pytest
+# (вместе с интеграционными и сквозным тестами, нужен Docker) и сборка образа.
+ci: lint typecheck test image
 
 run-api:
 	uv run uvicorn --factory faas_billing.api.main:create_app --reload --port 8000
