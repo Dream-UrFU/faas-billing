@@ -122,3 +122,27 @@ def estimate(
     )
     exact = warm.parts.times(calls - cold_calls) + cold.parts.times(cold_calls)
     return Estimate(breakdown=exact.rounded(AMOUNT_PLACES), cost_per_call=warm.total)
+
+
+# Тексты формул для аудита строки счёта (эндпоинт 14). Лежат рядом с формулой, чтобы
+# меняться вместе с ней. Считается по каждому событию, затем суммируется.
+_EXEC = "max(min_duration_ms, round_up(duration_ms, rounding_ms))"
+_INIT = "round_up(init_ms, rounding_ms)"
+FORMULA_TEXT: dict[str, str] = {
+    "calls": "count(events) * price_per_call",
+    "duration": f"sum({_EXEC}) * price_per_ms",
+    "memory": f"sum({_EXEC} / 1000 * memory_mb / 1024) * price_per_gb_second",
+    "cpu": f"sum({_EXEC} / 1000 * vcpu) * price_per_vcpu_second",
+}
+COLD_START_FORMULA_TEXT: dict[ColdStartPolicy, str] = {
+    ColdStartPolicy.FREE: "0",
+    ColdStartPolicy.AS_DURATION: (
+        f"sum({_INIT} * price_per_ms + {_INIT} / 1000 * "
+        "(memory_mb / 1024 * price_per_gb_second + vcpu * price_per_vcpu_second))"
+    ),
+    ColdStartPolicy.SEPARATE_RATE: f"sum({_INIT}) / 1000 * cold_start_rate_per_second",
+}
+
+
+def formula_text(line_type: str, policy: ColdStartPolicy) -> str:
+    return COLD_START_FORMULA_TEXT[policy] if line_type == "cold_start" else FORMULA_TEXT[line_type]

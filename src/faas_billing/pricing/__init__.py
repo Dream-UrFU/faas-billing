@@ -12,6 +12,7 @@ from faas_billing.pricing.formula import (
     billable_exec_ms,
     billable_init_ms,
     estimate,
+    formula_text,
     rate,
     round_up,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "billable_exec_ms",
     "billable_init_ms",
     "estimate",
+    "formula_text",
     "quantize",
     "rate",
     "round_up",

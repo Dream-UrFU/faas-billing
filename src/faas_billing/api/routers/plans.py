@@ -9,6 +9,9 @@ from faas_billing.api.params import parse_id
 from faas_billing.api.presenters import version_out, version_ref_out
 from faas_billing.api.routing import DecimalJSONRoute
 from faas_billing.api.schemas import (
+    CalculateIn,
+    CalculateOut,
+    CostBreakdownOut,
     ErrorOut,
     PlanCreatedOut,
     PlanIn,
@@ -19,6 +22,7 @@ from faas_billing.api.schemas import (
     VersionsOut,
 )
 from faas_billing.domain.tariffs import active_version, scheduled_version
+from faas_billing.pricing import estimate
 from faas_billing.storage.catalog_store import PgCatalogStore
 
 router = APIRouter(route_class=DecimalJSONRoute, prefix="/v1/plans", tags=["plans"])
@@ -94,3 +98,26 @@ async def create_version(
     parsed = parse_id(plan_id, NOT_FOUND)
     version, now = await catalog.create_version(parsed, body.to_tariff(), body.valid_from, actor)
     return version_out(version, [version], now)
+
+
+@router.post(
+    "/calculate",
+    summary="Калькулятор стоимости",
+    description="Считает той же функцией, что и биллинг. Ничего не сохраняет.",
+    responses={422: {"model": ErrorOut}},
+)
+async def calculate(body: CalculateIn) -> CalculateOut:
+    result = estimate(
+        body.rates.to_tariff(),
+        calls=body.calls,
+        duration_ms=body.duration_ms,
+        memory_mb=body.memory_mb,
+        vcpu=body.vcpu,
+        cold_calls=body.cold_calls,
+        init_ms=body.init_ms,
+    )
+    return CalculateOut(
+        cost_total=result.total,
+        cost_per_call=result.cost_per_call,
+        cost_breakdown=CostBreakdownOut.of(result.breakdown),
+    )

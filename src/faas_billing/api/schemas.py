@@ -14,6 +14,7 @@ from pydantic import (
     field_validator,
 )
 
+from faas_billing.api.event_validation import MAX_MEMORY_MB, Vcpu
 from faas_billing.api.types import Money, Number, Timestamp
 from faas_billing.pricing import ColdStartPolicy, CostBreakdown, Tariff
 
@@ -306,3 +307,155 @@ class PlanCreatedOut(BaseModel):
 
 class VersionsOut(BaseModel):
     items: list[VersionOut]
+
+
+# --- 11. GET /v1/functions/{id} -------------------------------------------------------
+
+
+class PercentilesOut(BaseModel):
+    p50: int | None
+    p95: int | None
+    p99: int | None
+
+
+class ColdStartStatsOut(BaseModel):
+    calls: int
+    calls_pct: Number | None
+    init_ms_avg: Number | None
+    cost: Money
+    cost_pct: Number | None
+
+
+class FunctionStatsOut(BaseModel):
+    calls: int
+    duration_ms_sum: int
+    duration_ms: PercentilesOut
+    cold_start: ColdStartStatsOut
+    cost_total: Money
+
+
+class FunctionDetailsOut(BaseModel):
+    id: UUID
+    name: str
+    mode: Literal["production"] = "production"
+    plan: PlanRefOut
+    created_at: Timestamp
+    stats: FunctionStatsOut
+
+
+# --- 12. POST /v1/plans/calculate -----------------------------------------------------
+
+
+class CalculateIn(BaseModel):
+    rates: RatesIn
+    calls: int = Field(strict=True, ge=1, le=10**12)
+    duration_ms: int = Field(strict=True, ge=0, le=900_000)
+    memory_mb: int = Field(strict=True, gt=0, le=MAX_MEMORY_MB)
+    vcpu: Vcpu
+    cold_calls: int = Field(default=0, strict=True, ge=0)
+    init_ms: int = Field(default=0, strict=True, ge=0, le=60_000)
+
+    @field_validator("cold_calls")
+    @classmethod
+    def _not_more_than_calls(cls, value: int, info: ValidationInfo) -> int:
+        calls = info.data.get("calls")
+        if calls is not None and value > calls:
+            raise ValueError("должен быть не больше calls")
+        return value
+
+
+class CalculateOut(BaseModel):
+    cost_total: Money
+    cost_per_call: Money = Field(description="Стоимость одного тёплого вызова, 10 знаков")
+    cost_breakdown: CostBreakdownOut
+
+
+# --- 13–14. Счёт ----------------------------------------------------------------------
+
+
+class PlanShortOut(BaseModel):
+    id: UUID
+    name: str
+
+
+class InvoiceLineOut(BaseModel):
+    id: str
+    type: Literal["calls", "duration", "memory", "cpu", "cold_start"]
+    plan: PlanShortOut
+    plan_version: int
+    quantity: Money
+    unit: str
+    rate: Money | None
+    amount: Money
+
+
+class InvoiceOut(BaseModel):
+    id: str
+    period: str
+    status: Literal["open", "closed"]
+    currency: Literal["RUB"] = "RUB"
+    lines: list[InvoiceLineOut]
+    total: Money
+    updated_at: Timestamp | None
+
+
+class AuditPlanOut(BaseModel):
+    id: UUID
+    name: str
+    version: int
+
+
+class AuditParamsOut(BaseModel):
+    rounding_ms: int
+    min_duration_ms: int
+    cold_start_policy: Literal["free", "as_duration", "separate_rate"]
+
+
+class LineAuditOut(BaseModel):
+    line_id: str
+    type: Literal["calls", "duration", "memory", "cpu", "cold_start"]
+    formula: str
+    plan: AuditPlanOut
+    rate: Money | None
+    params: AuditParamsOut
+    events_count: int
+    duplicates_dropped: int
+    events_hash: str
+    intermediate: dict[str, int | str]
+    amount: Money
+
+
+# --- 15. GET /v1/events ---------------------------------------------------------------
+
+
+class JournalItemOut(BaseModel):
+    received_at: Timestamp
+    invocation_id: str | None
+    function_id: UUID
+    function_name: str
+    start_ts: Timestamp | None
+    status: Literal["accepted", "duplicate", "rejected"]
+    reason_code: str | None
+    reason: str | None
+
+
+class JournalPageOut(BaseModel):
+    items: list[JournalItemOut]
+    next_cursor: str | None
+
+
+# --- 16. GET /v1/audit-log ------------------------------------------------------------
+
+
+class AuditItemOut(BaseModel):
+    ts: Timestamp
+    actor: str
+    action: str
+    plan: PlanShortOut
+    from_version: int | None
+    to_version: int
+
+
+class AuditPageOut(BaseModel):
+    items: list[AuditItemOut]
+    next_cursor: str | None

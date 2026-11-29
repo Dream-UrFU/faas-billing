@@ -1,20 +1,41 @@
 """Приём событий (эндпоинт 0)."""
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from prometheus_client import Counter
 
-from faas_billing.api.deps import authenticate_function, get_publisher, get_settings_dep
+from faas_billing.api.deps import (
+    authenticate_function,
+    get_publisher,
+    get_reports,
+    get_settings_dep,
+)
 from faas_billing.api.event_validation import INGEST_BODY_SCHEMA, validate_event
+from faas_billing.api.pagination import (
+    DEFAULT_LIMIT,
+    CursorParam,
+    LimitParam,
+    decode_time_int,
+    paginate,
+)
+from faas_billing.api.params import OptionalFromParam, OptionalToParam, require_order
 from faas_billing.api.routing import DecimalJSONRoute, parse_json
-from faas_billing.api.schemas import ErrorOut, IngestOut, IngestResultOut
+from faas_billing.api.schemas import (
+    ErrorOut,
+    IngestOut,
+    IngestResultOut,
+    JournalItemOut,
+    JournalPageOut,
+)
 from faas_billing.config import Settings
 from faas_billing.domain.errors import BadRequestError, PayloadTooLargeError
 from faas_billing.domain.models import FunctionAuth
 from faas_billing.domain.timeutil import to_utc_ms, utc_now
 from faas_billing.ingest.service import Publisher, accept_events
+from faas_billing.reports.logs import JournalFilter
+from faas_billing.storage.reports_store import PgReportsStore
 
 INGEST_EVENTS = Counter("ingest_events_total", "События, пришедшие в POST /v1/events", ["result"])
 
@@ -91,4 +112,55 @@ async def post_events(
             for result in results
         ],
         request_id=request_id,
+    )
+
+
+@router.get(
+    "/events",
+    summary="Журнал приёма: каждое пришедшее событие и его судьба",
+    description="От новых к старым по received_at. from и to фильтруют по received_at.",
+    responses={422: {"model": ErrorOut}},
+)
+async def get_journal(
+    reports: Annotated[PgReportsStore, Depends(get_reports)],
+    function_id: Annotated[str | None, Query(description="Только одна функция")] = None,
+    status: Annotated[
+        Literal["accepted", "duplicate", "rejected"] | None, Query(description="Статус события")
+    ] = None,
+    from_: OptionalFromParam = None,
+    to: OptionalToParam = None,
+    invocation_id: Annotated[str | None, Query(description="Точное совпадение")] = None,
+    limit: LimitParam = DEFAULT_LIMIT,
+    cursor: CursorParam = None,
+) -> JournalPageOut:
+    require_order(from_, to)
+    after = decode_time_int(cursor) if cursor else None
+    if function_id is not None:
+        try:
+            function_uuid = uuid.UUID(function_id)
+        except ValueError:
+            # Фильтр по несуществующей функции: пустой список, а не 404.
+            return JournalPageOut(items=[], next_cursor=None)
+    else:
+        function_uuid = None
+    flt = JournalFilter(
+        function_id=function_uuid, status=status, start=from_, end=to, invocation_id=invocation_id
+    )
+    rows = await reports.journal(flt, limit, after)
+    page, next_cursor = paginate(rows, limit, lambda row: (row.received_at, row.id))
+    return JournalPageOut(
+        items=[
+            JournalItemOut(
+                received_at=row.received_at,
+                invocation_id=row.invocation_id,
+                function_id=row.function_id,
+                function_name=row.function_name,
+                start_ts=row.start_ts,
+                status=row.status,
+                reason_code=row.reason_code,
+                reason=row.reason,
+            )
+            for row in page
+        ],
+        next_cursor=next_cursor,
     )

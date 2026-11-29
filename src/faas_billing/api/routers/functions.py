@@ -13,19 +13,31 @@ from faas_billing.api.pagination import (
     decode_time_uuid,
     paginate,
 )
-from faas_billing.api.params import OptionalFromParam, OptionalToParam, parse_id, require_order
+from faas_billing.api.params import (
+    FromParam,
+    OptionalFromParam,
+    OptionalToParam,
+    ToParam,
+    parse_id,
+    require_order,
+)
 from faas_billing.api.presenters import function_out, plan_ref_out
 from faas_billing.api.routing import DecimalJSONRoute
 from faas_billing.api.schemas import (
+    ColdStartStatsOut,
     ErrorOut,
     FunctionCreatedOut,
+    FunctionDetailsOut,
     FunctionEventOut,
     FunctionEventsPageOut,
     FunctionIn,
     FunctionsPageOut,
+    FunctionStatsOut,
+    PercentilesOut,
 )
 from faas_billing.catalog.keys import hash_api_key, new_api_key
 from faas_billing.domain.errors import NotFoundError, ValidationFailedError
+from faas_billing.reports.functions import MAX_PERIOD, build_function_stats
 from faas_billing.storage.catalog_store import PgCatalogStore
 from faas_billing.storage.reports_store import PgReportsStore
 
@@ -113,4 +125,48 @@ async def function_events(
             for row in page
         ],
         next_cursor=next_cursor,
+    )
+
+
+@router.get(
+    "/{function_id}",
+    summary="Функция и её статистика за период",
+    description=(
+        "Считается по сырым событиям: не опрашивайте чаще раза в 30 секунд. "
+        "Период не длиннее 31 дня."
+    ),
+    responses={404: {"model": ErrorOut}, 422: {"model": ErrorOut}},
+)
+async def function_details(
+    function_id: str,
+    from_: FromParam,
+    to: ToParam,
+    catalog: Annotated[PgCatalogStore, Depends(get_catalog)],
+    reports: Annotated[PgReportsStore, Depends(get_reports)],
+) -> FunctionDetailsOut:
+    require_order(from_, to)
+    if to - from_ > MAX_PERIOD:
+        raise ValidationFailedError("Период должен быть не длиннее 31 дня", field="to")
+    function = await catalog.get_function(parse_id(function_id, NOT_FOUND))
+    if function is None:
+        raise NotFoundError(NOT_FOUND)
+    stats = build_function_stats(await reports.function_stats(function.id, from_, to))
+    return FunctionDetailsOut(
+        id=function.id,
+        name=function.name,
+        plan=plan_ref_out(function.plan),
+        created_at=function.created_at,
+        stats=FunctionStatsOut(
+            calls=stats.calls,
+            duration_ms_sum=stats.duration_ms_sum,
+            duration_ms=PercentilesOut(p50=stats.p50, p95=stats.p95, p99=stats.p99),
+            cold_start=ColdStartStatsOut(
+                calls=stats.cold_calls,
+                calls_pct=stats.cold_calls_pct,
+                init_ms_avg=stats.init_ms_avg,
+                cost=stats.cold_start_cost,
+                cost_pct=stats.cold_start_cost_pct,
+            ),
+            cost_total=stats.cost_total,
+        ),
     )

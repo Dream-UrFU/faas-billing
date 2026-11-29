@@ -105,11 +105,16 @@ def floats(body: Any, key: str = "") -> Iterator[str]:
 
 
 def assert_money_as_strings(response: Response, paths: list[str]) -> None:
+    """Путь с ? на конце допускает null (например, rate строки cold_start)."""
     assert response.status_code < 300, response.text
     body = response.json()
     found = 0
-    for path in paths:
+    for raw_path in paths:
+        nullable = raw_path.endswith("?")
+        path = raw_path.removesuffix("?")
         for value in resolve(body, path):
+            if nullable and value is None:
+                continue
             found += 1
             assert isinstance(value, str), f"{path}: {value!r} не строка"
             assert DECIMAL_STRING.match(value), f"{path}: {value!r} не десятичная запись"
@@ -149,6 +154,23 @@ async def _create_version(api: AsyncClient, data: Data) -> Response:
     return await api.post(f"/v1/plans/{data.plan_id}/versions", json=RATES)
 
 
+async def _function_details(api: AsyncClient, data: Data) -> Response:
+    return await api.get(f"/v1/functions/{data.function_id}", params=WINDOW)
+
+
+async def _calculate(api: AsyncClient, data: Data) -> Response:
+    body = {"rates": RATES, "calls": 1000, "duration_ms": 100, "memory_mb": 256, "vcpu": 0.25}
+    return await api.post("/v1/plans/calculate", json=body)
+
+
+async def _invoice(api: AsyncClient, data: Data) -> Response:
+    return await api.get("/v1/invoices/2026-10")
+
+
+async def _line_audit(api: AsyncClient, data: Data) -> Response:
+    return await api.get(f"/v1/invoices/2026-10/lines/{data.plan_id}-v1-memory/audit")
+
+
 ENDPOINTS: list[tuple[str, Call, list[str]]] = [
     ("1 summary", _summary, ["cost_total", "cost_breakdown.*", "gb_seconds", "vcpu_seconds"]),
     ("2 timeseries", _timeseries, ["points[].cost", "points[].gb_seconds"]),
@@ -157,6 +179,10 @@ ENDPOINTS: list[tuple[str, Call, list[str]]] = [
     ("8 create plan", _create_plan, [f"version.{name}" for name in VERSION_MONEY]),
     ("9 versions", _versions, [f"items[].{name}" for name in VERSION_MONEY[:4]]),
     ("10 create version", _create_version, VERSION_MONEY),
+    ("11 function details", _function_details, ["stats.cost_total", "stats.cold_start.cost"]),
+    ("12 calculate", _calculate, ["cost_total", "cost_per_call", "cost_breakdown.*"]),
+    ("13 invoice", _invoice, ["total", "lines[].amount", "lines[].quantity", "lines[].rate?"]),
+    ("14 line audit", _line_audit, ["amount", "rate", "intermediate.gb_seconds"]),
 ]
 
 
