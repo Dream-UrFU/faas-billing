@@ -1,0 +1,23 @@
+# TLS выпускается автоматически для домена из переменной DOMAIN
+# (для DOMAIN=localhost Caddy выдаёт сертификат своего локального центра).
+{$DOMAIN} {
+	encode gzip
+
+	# API и его документация. /healthz, /readyz и /metrics наружу не публикуются.
+	handle /v1/* {
+		reverse_proxy api:8000
+	}
+	handle /docs* {
+		reverse_proxy api:8000
+	}
+	handle /openapi.json {
+		reverse_proxy api:8000
+	}
+
+	# Всё остальное — собранный фронтенд (каталог из UI_DIST).
+	handle {
+		root * /srv/ui
+		try_files {path} /index.html
+		file_server
+	}
+}

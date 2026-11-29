@@ -1,0 +1,6 @@
+# В репозитории и в рабочей копии — LF: скрипты и файлы конфигурации попадают в Docker-образ,
+# а там CRLF ломает и shell, и некоторые парсеры.
+* text=auto eol=lf
+*.docx binary
+*.png binary
+*.jpg binary
