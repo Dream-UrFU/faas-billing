@@ -16,10 +16,12 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from faas_billing.api.errors import install_error_handlers
-from faas_billing.api.routers import health
+from faas_billing.api.routers import events, health
 from faas_billing.config import Settings, get_settings
 from faas_billing.obs import HTTP_REQUEST_DURATION, configure_logging, get_logger
+from faas_billing.queue.codec import max_message_bytes
 from faas_billing.queue.connection import connect_nats, ping_nats
+from faas_billing.queue.stream import JetStreamPublisher, ensure_stream
 from faas_billing.storage.db import create_engine, ping_database
 
 log = get_logger(__name__)
@@ -31,8 +33,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     engine = create_engine(settings.database_url, settings.db_pool_size)
     nc = await connect_nats(settings.nats_url, name="faas-billing-api")
+    # Сообщение на запрос не может быть больше max_message_bytes (см. queue/codec.py).
+    # Если сервер NATS принимает меньше, лучше не стартовать, чем отвечать 413 на валидные пачки.
+    needed = max_message_bytes(settings.ingest_max_batch)
+    if needed > nc.max_payload:
+        await nc.close()
+        raise RuntimeError(f"max_payload NATS {nc.max_payload} меньше нужных {needed} байт")
+    js = nc.jetstream()
+    await ensure_stream(js)
     app.state.engine = engine
     app.state.nats = nc
+    app.state.publisher = JetStreamPublisher(js, nc.max_payload)
     app.state.probes = {
         "postgres": partial(ping_database, engine),
         "nats": partial(ping_nats, nc),
@@ -88,4 +99,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.middleware("http")(request_context)
     install_error_handlers(app)
     app.include_router(health.router)
+    app.include_router(events.router)
     return app

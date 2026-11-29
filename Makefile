@@ -1,5 +1,5 @@
 # Короткие команды разработки. На Windows без make те же команды есть в README.md.
-.PHONY: install up down migrate seed lint format typecheck test check run-api
+.PHONY: install up down migrate seed lint format typecheck test check run-api run-worker reconcile
 
 install:
 	uv sync
@@ -38,3 +38,10 @@ check: lint typecheck test
 
 run-api:
 	uv run uvicorn --factory faas_billing.api.main:create_app --reload --port 8000
+
+run-worker:
+	uv run python -m faas_billing.worker
+
+# Сверка событий с часовым агрегатом: код выхода 1 при расхождениях.
+reconcile:
+	uv run python -m faas_billing.reconcile
