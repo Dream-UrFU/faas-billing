@@ -1,5 +1,5 @@
 # Короткие команды разработки. На Windows без make те же команды есть в README.md.
-.PHONY: install up down migrate seed lint format typecheck test check run-api run-worker reconcile
+.PHONY: install up down migrate seed lint format typecheck test check run-api run-worker reconcile loadgen
 
 install:
 	uv sync
@@ -45,3 +45,7 @@ run-worker:
 # Сверка событий с часовым агрегатом: код выхода 1 при расхождениях.
 reconcile:
 	uv run python -m faas_billing.reconcile
+
+# Поток событий с дублями, конфликтами и опозданиями; печатает эталон для сверки.
+loadgen:
+	uv run python -m faas_billing.loadgen --url http://localhost:8000 --events 1000 --rps 200

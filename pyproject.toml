@@ -15,13 +15,13 @@ dependencies = [
     "nats-py",
     "structlog",
     "prometheus-client",
+    "httpx>=0.29.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest",
     "pytest-asyncio",
-    "httpx",
     "testcontainers",
     "ruff",
     "mypy",
@@ -80,4 +80,5 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
 markers = [
     "integration: нужен Docker (testcontainers с PostgreSQL и NATS)",
+    "e2e: сквозной тест через генератор нагрузки, API, очередь и воркер; нужен Docker",
 ]

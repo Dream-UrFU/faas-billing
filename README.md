@@ -30,6 +30,7 @@ Python 3.12 и зависимости ставит uv. На Windows `make` об�
 | Запустить API | `make run-api` | `uv run uvicorn --factory faas_billing.api.main:create_app --reload --port 8000` |
 | Запустить воркер | `make run-worker` | `uv run python -m faas_billing.worker` |
 | Сверка событий с агрегатом | `make reconcile` | `uv run python -m faas_billing.reconcile` |
+| Генератор нагрузки | `make loadgen` | `uv run python -m faas_billing.loadgen --events 1000 --rps 200` |
 
 Один тест: `uv run pytest tests/api/test_errors.py -k validation`.
 Для локального запуска скопируйте `.env.example` в `.env`. Swagger: http://localhost:8000/docs.
