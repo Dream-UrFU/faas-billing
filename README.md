@@ -76,7 +76,7 @@ src/faas_billing/
   loadgen/    генератор нагрузки
 migrations/   Alembic: схема на чистом SQL со всеми ограничениями
 tests/        unit/, api/, integration/, e2e/
-deploy/       docker-compose.prod.yml (Traefik + фронтенд), .env.example
+deploy/       docker-compose.prod.yml (бэкенд + фронтенд, Traefik в профиле), .env.example
 ```
 
 ## Модель тарификации
@@ -184,9 +184,12 @@ Python 3.12 и зависимости ставит uv. На Windows `make` об�
 
 ## Деплой
 
-Один сервер с Docker: `docker compose` поднимает бэкенд, фронтенд и Traefik. Отдельных
-файлов конфигурации нет: Traefik настраивается флагами в compose, маршруты задаются
-`labels` у сервисов, сертификат Let's Encrypt выпускается автоматически.
+Один сервер с Docker: `docker compose` поднимает бэкенд и фронтенд. На боевом сервере
+порты 80 и 443 держит общий Caddy из `/srv/edge`: он выпускает сертификат и проксирует
+домен в контейнеры `faas-billing-prod-api-1` и `faas-billing-prod-ui-1` через сеть
+`faas-billing-prod_default`. Если отдельного прокси нет, есть встроенный Traefik в профиле
+`legacy-edge` (`--profile legacy-edge`): он настраивается флагами и `labels`, без файлов
+конфигурации, и сам выпускает сертификат Let's Encrypt.
 
 На `https://DOMAIN` пути `/v1`, `/docs` и `/openapi.json` идут в API, остальное — во фронтенд.
 HTTP перенаправляется на HTTPS. `/healthz`, `/readyz` и `/metrics` наружу не публикуются.
@@ -211,12 +214,12 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env run --rm
 `docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env run --rm api python -m faas_billing.loadgen --url http://api:8000 --events 1000`.
 
 Порядок старта: PostgreSQL и NATS → миграции → API (2 процесса uvicorn) и воркер →
-фронтенд и Traefik.
+фронтенд.
 
 **CI/CD.** GitHub Actions (`.github/workflows/ci.yml`) на каждый pull request гоняет ruff,
 mypy, тесты и сборку образа. Пуш в `main` после зелёных проверок выкатывается на сервер:
 rsync кода в `DEPLOY_BACKEND_PATH` под пользователем `deploy`, затем
-`docker compose up -d --build --wait` и проверка через Traefik. Фронтенд выкатывается так же
+`docker compose up -d --build --wait` и проверка через внешний прокси. Фронтенд выкатывается так же
 из своего репозитория. `deploy/.env` с паролями живёт только на сервере. Настройки — в
 секретах (`DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`) и переменных (`DEPLOY_HOST`, `DEPLOY_USER`,
 `DEPLOY_DOMAIN`, `DEPLOY_BACKEND_PATH`, `DEPLOY_FRONTEND_PATH`) репозитория. Воркеров можно запустить несколько: `--scale worker=2`, корректность

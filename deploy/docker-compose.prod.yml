@@ -1,5 +1,5 @@
-# Деплой на один сервер: бэкенд, фронтенд и Traefik. Отдельных файлов конфигурации нет:
-# Traefik настраивается флагами command, маршруты задаются labels у сервисов.
+# Деплой бэкенда и фронтенда. Внешние маршруты обслуживает Caddy из /srv/edge.
+# Traefik оставлен в профиле legacy-edge для отката.
 #
 # Репозитории клонируются рядом:
 #   faas-billing/            этот репозиторий
@@ -9,8 +9,8 @@
 #   cp deploy/.env.example deploy/.env   # задать DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD
 #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
 #
-# Порядок старта: postgres и nats → migrate (один раз) → api и worker → ui и traefik.
-# Наружу открыт только Traefik: 80 (редирект на HTTPS) и 443 с сертификатом Let's Encrypt.
+# Порядок старта: postgres и nats → migrate (один раз) → api и worker → ui.
+# Порты 80 и 443 обслуживает Caddy.
 # На https://DOMAIN пути /v1, /docs и /openapi.json идут в api, остальное — во фронтенд.
 # /healthz, /readyz и /metrics наружу не публикуются.
 name: faas-billing-prod
@@ -30,6 +30,7 @@ x-app: &app
 
 services:
   traefik:
+    profiles: [legacy-edge]
     image: traefik:v3.6
     restart: unless-stopped
     command:
