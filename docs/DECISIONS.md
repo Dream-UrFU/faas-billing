@@ -356,9 +356,10 @@ PostgreSQL, а не из часов приложения. Расхождение
 - `deploy/docker-compose.prod.yml` — отдельный проект `faas-billing-prod`, чтобы на одной
   машине не смешиваться с dev-томами. Секреты и домен — в `deploy/.env` (в git не попадает,
   образец `deploy/.env.example`). Без `POSTGRES_PASSWORD` и `DOMAIN` compose не запустится.
-- Caddy — единственный открытый наружу сервис: TLS, `/v1/*`, `/docs*`, `/openapi.json` на API,
-  остальное — статика фронтенда (`deploy/ui`, пока заглушка). `/healthz`, `/readyz` и
-  `/metrics` наружу не публикуются.
+- Traefik — единственный открытый наружу сервис: TLS Let's Encrypt, `/v1/*`, `/docs*`,
+  `/openapi.json` на API, остальное — фронтенд (сервис `ui`, nginx со сборкой из
+  репозитория faas-billing-frontend). Конфигурация только флагами и `labels` в compose,
+  без отдельных файлов. `/healthz`, `/readyz` и `/metrics` наружу не публикуются.
 - API в проде — два процесса uvicorn. Метрики Prometheus у каждого процесса свои
   (`/metrics` отдаёт данные того процесса, который ответил); для MVP этого достаточно.
 - `.gitattributes` фиксирует LF в репозитории и рабочей копии: файлы попадают в образ, а там

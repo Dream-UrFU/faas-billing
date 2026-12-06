@@ -1,8 +1,18 @@
-# Деплой на один сервер. Запуск из корня репозитория:
-#   cp deploy/.env.example deploy/.env   # задать DOMAIN, POSTGRES_PASSWORD, CORS_ORIGINS
+# Деплой на один сервер: бэкенд, фронтенд и Traefik. Отдельных файлов конфигурации нет:
+# Traefik настраивается флагами command, маршруты задаются labels у сервисов.
+#
+# Репозитории клонируются рядом:
+#   faas-billing/            этот репозиторий
+#   faas-billing-frontend/   фронтенд (другой путь: FRONTEND_DIR в deploy/.env)
+#
+# Запуск из корня faas-billing:
+#   cp deploy/.env.example deploy/.env   # задать DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD
 #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
-# Порядок старта: postgres и nats → migrate (один раз) → api и worker → caddy.
-# Наружу открыт только Caddy: TLS, /v1, /docs и /openapi.json на api, остальное — статика фронта.
+#
+# Порядок старта: postgres и nats → migrate (один раз) → api и worker → ui и traefik.
+# Наружу открыт только Traefik: 80 (редирект на HTTPS) и 443 с сертификатом Let's Encrypt.
+# На https://DOMAIN пути /v1, /docs и /openapi.json идут в api, остальное — во фронтенд.
+# /healthz, /readyz и /metrics наружу не публикуются.
 name: faas-billing-prod
 
 x-app: &app
@@ -13,11 +23,36 @@ x-app: &app
   environment:
     DATABASE_URL: postgresql+asyncpg://billing:${POSTGRES_PASSWORD}@postgres:5432/billing
     NATS_URL: nats://nats:4222
-    CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    # Фронтенд на том же домене, CORS нужен только для локального dev-сервера.
+    CORS_ORIGINS: ${CORS_ORIGINS:-https://${DOMAIN}}
     LOG_LEVEL: ${LOG_LEVEL:-info}
     LOG_FORMAT: json
 
 services:
+  traefik:
+    image: traefik:v3.6
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      # Публикуются только сервисы с traefik.enable=true: базы и воркер остаются внутри.
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.tls.certresolver=le
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:-}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+      - --log.level=${TRAEFIK_LOG_LEVEL:-INFO}
+      - --accesslog=true
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - letsencrypt:/letsencrypt
+
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -57,7 +92,8 @@ services:
     <<: *app
     command:
       ["uvicorn", "--factory", "faas_billing.api.main:create_app",
-       "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+       "--host", "0.0.0.0", "--port", "8000", "--workers", "2",
+       "--proxy-headers", "--forwarded-allow-ips", "*"]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -70,6 +106,12 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+    labels:
+      - traefik.enable=true
+      - "traefik.http.routers.api.rule=Host(`${DOMAIN:?задайте DOMAIN в deploy/.env}`) && (PathPrefix(`/v1`) || PathPrefix(`/docs`) || Path(`/openapi.json`))"
+      - traefik.http.routers.api.entrypoints=websecure
+      - traefik.http.routers.api.priority=100
+      - traefik.http.services.api.loadbalancer.server.port=8000
 
   # Можно запустить несколько: docker compose ... up -d --scale worker=2.
   worker:
@@ -81,25 +123,24 @@ services:
       nats:
         condition: service_healthy
 
-  caddy:
-    image: caddy:2-alpine
+  ui:
+    build:
+      context: ${FRONTEND_DIR:-../../faas-billing-frontend}
+      args:
+        VITE_API_MOCKS: "false"
+    image: ${UI_IMAGE:-faas-billing-ui:latest}
     restart: unless-stopped
-    environment:
-      DOMAIN: ${DOMAIN:?задайте DOMAIN в deploy/.env}
-    ports:
-      - "${HTTP_PORT:-80}:80"
-      - "${HTTPS_PORT:-443}:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${UI_DIST:-./ui}:/srv/ui:ro
-      - caddy_data:/data
-      - caddy_config:/config
     depends_on:
       api:
         condition: service_healthy
+    labels:
+      - traefik.enable=true
+      - "traefik.http.routers.ui.rule=Host(`${DOMAIN}`)"
+      - traefik.http.routers.ui.entrypoints=websecure
+      - traefik.http.routers.ui.priority=1
+      - traefik.http.services.ui.loadbalancer.server.port=80
 
 volumes:
   pgdata:
   natsdata:
-  caddy_data:
-  caddy_config:
+  letsencrypt:

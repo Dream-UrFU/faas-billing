@@ -1,7 +1,7 @@
 # Локальное окружение.
 #   docker compose up -d --wait                 только PostgreSQL и NATS, API и воркер через uv
 #   docker compose --profile app up -d --build  всё в контейнерах: миграции, API, воркер
-# Прод-конфигурация с Caddy: deploy/docker-compose.prod.yml.
+# Прод-конфигурация с Traefik и фронтендом: deploy/docker-compose.prod.yml.
 name: faas-billing
 
 x-app: &app

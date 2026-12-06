@@ -76,7 +76,7 @@ src/faas_billing/
   loadgen/    генератор нагрузки
 migrations/   Alembic: схема на чистом SQL со всеми ограничениями
 tests/        unit/, api/, integration/, e2e/
-deploy/       docker-compose.prod.yml, Caddyfile, .env.example
+deploy/       docker-compose.prod.yml (Traefik + фронтенд), .env.example
 ```
 
 ## Модель тарификации
@@ -184,18 +184,35 @@ Python 3.12 и зависимости ставит uv. На Windows `make` об�
 
 ## Деплой
 
-Один сервер, `docker compose` с Caddy (TLS, `/v1`, `/docs`, `/openapi.json` на API,
-остальное — статика фронтенда из `deploy/ui`):
+Один сервер с Docker: `docker compose` поднимает бэкенд, фронтенд и Traefik. Отдельных
+файлов конфигурации нет: Traefik настраивается флагами в compose, маршруты задаются
+`labels` у сервисов, сертификат Let's Encrypt выпускается автоматически.
 
-```bash
-cp deploy/.env.example deploy/.env    # DOMAIN, POSTGRES_PASSWORD, CORS_ORIGINS
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+На `https://DOMAIN` пути `/v1`, `/docs` и `/openapi.json` идут в API, остальное — во фронтенд.
+HTTP перенаправляется на HTTPS. `/healthz`, `/readyz` и `/metrics` наружу не публикуются.
+
+Репозитории клонируются рядом (другой путь к фронтенду: `FRONTEND_DIR` в `deploy/.env`):
+
+```
+faas-billing/
+faas-billing-frontend/
 ```
 
-Порядок старта: PostgreSQL и NATS → миграции → API (2 процесса uvicorn) и воркер → Caddy.
-Воркеров можно запустить несколько: `--scale worker=2`, корректность сохраняется, потому что
-запись идемпотентна. Наружу открыт только Caddy; `/healthz`, `/readyz` и `/metrics`
-доступны лишь внутри сети compose.
+A-запись домена должна указывать на сервер, порты 80 и 443 открыты. Затем из корня
+`faas-billing`:
+
+```bash
+cp deploy/.env.example deploy/.env    # DOMAIN, POSTGRES_PASSWORD, по желанию ACME_EMAIL
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env run --rm api python -m faas_billing.seed
+```
+
+Демо-данные для показа:
+`docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env run --rm api python -m faas_billing.loadgen --url http://api:8000 --events 1000`.
+
+Порядок старта: PostgreSQL и NATS → миграции → API (2 процесса uvicorn) и воркер →
+фронтенд и Traefik. Воркеров можно запустить несколько: `--scale worker=2`, корректность
+сохраняется, потому что запись идемпотентна.
 
 ## Правила кода
 

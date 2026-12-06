@@ -88,7 +88,7 @@ src/faas_billing/
   obs.py          логгер, метрики
 migrations/       Alembic
 tests/            unit/, integration/, e2e/
-deploy/           docker-compose.yml, Caddyfile, .env.example
+deploy/           docker-compose.prod.yml, .env.example
 docs/             этот файл
 pyproject.toml
 uv.lock
@@ -555,8 +555,8 @@ cost_total = cost_call + cost_time + cost_mem + cost_cpu
 | `migrate` | свой | `alembic upgrade head`, один раз перед `api` и `worker` |
 | `api` | свой | `uvicorn ... --workers 2`, порт 8000 только во внутренней сети |
 | `worker` | свой | `python -m faas_billing.worker`, можно `--scale worker=2` |
-| `ui` | статика | собранный фронтенд |
-| `caddy` | caddy:2 | TLS, `/` на ui, `/v1` и `/docs` на api |
+| `ui` | nginx | собранный фронтенд из репозитория faas-billing-frontend |
+| `traefik` | traefik:v3 | TLS Let's Encrypt, `/` на ui, `/v1`, `/docs`, `/openapi.json` на api; маршруты в labels |
 
 Образ бэкенда один на все процессы, команда задаётся в compose. Сборка в два этапа на `python:3.12-slim`: первый ставит зависимости через `uv sync --frozen` в виртуальное окружение, второй копирует окружение и код. Процесс запускается не от root.
 
