@@ -211,7 +211,15 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env run --rm
 `docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env run --rm api python -m faas_billing.loadgen --url http://api:8000 --events 1000`.
 
 Порядок старта: PostgreSQL и NATS → миграции → API (2 процесса uvicorn) и воркер →
-фронтенд и Traefik. Воркеров можно запустить несколько: `--scale worker=2`, корректность
+фронтенд и Traefik.
+
+**CI/CD.** GitHub Actions (`.github/workflows/ci.yml`) на каждый pull request гоняет ruff,
+mypy, тесты и сборку образа. Пуш в `main` после зелёных проверок выкатывается на сервер:
+rsync кода в `DEPLOY_BACKEND_PATH` под пользователем `deploy`, затем
+`docker compose up -d --build --wait` и проверка через Traefik. Фронтенд выкатывается так же
+из своего репозитория. `deploy/.env` с паролями живёт только на сервере. Настройки — в
+секретах (`DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`) и переменных (`DEPLOY_HOST`, `DEPLOY_USER`,
+`DEPLOY_DOMAIN`, `DEPLOY_BACKEND_PATH`, `DEPLOY_FRONTEND_PATH`) репозитория. Воркеров можно запустить несколько: `--scale worker=2`, корректность
 сохраняется, потому что запись идемпотентна.
 
 ## Правила кода

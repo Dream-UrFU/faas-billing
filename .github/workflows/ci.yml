@@ -1,0 +1,102 @@
+name: CI/CD
+
+# Проверки на каждый pull request и пуш в main. Пуш в main после зелёных проверок
+# выкатывается на сервер: код копируется rsync, сервисы пересобираются docker compose.
+# Секреты и переменные репозитория:
+#   secrets.DEPLOY_SSH_KEY      закрытый ключ пользователя deploy на сервере
+#   secrets.DEPLOY_KNOWN_HOSTS  ключи сервера (ssh-keyscan), чтобы не доверять первому ответу
+#   vars.DEPLOY_HOST, vars.DEPLOY_USER, vars.DEPLOY_BACKEND_PATH, vars.DEPLOY_DOMAIN
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Новый пуш в pull request отменяет старую проверку, а деплой не прерывается на середине.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Линтер, типы, тесты
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: uv
+        run: pipx install uv==0.12.9
+
+      - name: Зависимости
+        run: uv sync --frozen
+
+      - name: Линтер и формат
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Типы
+        run: uv run mypy
+
+      # Интеграционные и сквозные тесты поднимают PostgreSQL и NATS через testcontainers.
+      - name: Тесты
+        run: uv run pytest
+
+  image:
+    name: Сборка образа
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t faas-billing:ci .
+
+  deploy:
+    name: Деплой на сервер
+    needs: [check, image]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      DEPLOY_PATH: ${{ vars.DEPLOY_BACKEND_PATH }}
+      DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: SSH-доступ к серверу
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          SSH_USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host server\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n' \
+            "$HOST" "$SSH_USER" > ~/.ssh/config
+
+      # deploy/.env с паролями живёт только на сервере, rsync его не трогает.
+      - name: Код на сервер
+        run: rsync -az --delete --exclude=.git --exclude=deploy/.env ./ "server:$DEPLOY_PATH/"
+
+      # flock: фронтенд и бэкенд не пересобираются одновременно.
+      # --wait: шаг падает, если сервисы не стали healthy. Миграции идут перед api сами.
+      - name: Пересборка и перезапуск
+        run: |
+          ssh server "cd '$DEPLOY_PATH' && flock /tmp/faas-billing-deploy.lock \
+            docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env \
+            up -d --build --wait --remove-orphans"
+
+      # Проверка через Traefik на самом сервере: не зависит от DNS и сертификата.
+      - name: Проверка
+        run: |
+          ssh server "curl -fsSk --retry 5 --retry-delay 3 --retry-all-errors \
+            --resolve '$DOMAIN:443:127.0.0.1' 'https://$DOMAIN/v1/plans' -o /dev/null \
+            && curl -fsSk --resolve '$DOMAIN:443:127.0.0.1' 'https://$DOMAIN/' -o /dev/null"
+          echo "Выкачено: https://$DOMAIN"
