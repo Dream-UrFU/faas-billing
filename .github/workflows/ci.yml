@@ -5,6 +5,7 @@ name: CI/CD
 # Секреты и переменные репозитория:
 #   secrets.DEPLOY_SSH_KEY      закрытый ключ пользователя deploy на сервере
 #   secrets.DEPLOY_KNOWN_HOSTS  ключи сервера (ssh-keyscan), чтобы не доверять первому ответу
+#   secrets.TELEGRAM_BOT_TOKEN, secrets.TELEGRAM_CHAT_ID  уведомления о деплое (необязательно)
 #   vars.DEPLOY_HOST, vars.DEPLOY_USER, vars.DEPLOY_BACKEND_PATH, vars.DEPLOY_DOMAIN
 
 on:
@@ -100,3 +101,46 @@ jobs:
             --resolve '$DOMAIN:443:127.0.0.1' 'https://$DOMAIN/v1/plans' -o /dev/null \
             && curl -fsSk --resolve '$DOMAIN:443:127.0.0.1' 'https://$DOMAIN/' -o /dev/null"
           echo "Выкачено: https://$DOMAIN"
+
+  # Итог деплоя в чат Telegram. Секреты TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID;
+  # без них шаг ничего не отправляет и не падает.
+  notify:
+    name: Уведомление в Telegram
+    needs: [check, image, deploy]
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Сообщение в чат
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DEPLOY: ${{ needs.deploy.result }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          AUTHOR: ${{ github.actor }}
+          REPO: ${{ github.event.repository.name }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SITE: https://${{ vars.DEPLOY_DOMAIN }}
+        run: |
+          if [ -z "$TOKEN" ] || [ -z "$CHAT_ID" ]; then
+            echo "::notice::Секреты TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID не заданы, уведомление пропущено"
+            exit 0
+          fi
+          case "$DEPLOY" in
+            success) head="✅ Выкачено" ;;
+            skipped) head="❌ Проверки не прошли, деплой пропущен" ;;
+            cancelled) head="⚪️ Деплой отменён" ;;
+            *) head="❌ Деплой упал" ;;
+          esac
+          # Telegram с parse_mode=HTML требует экранировать &, < и >.
+          esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+          title=$(printf '%s' "${COMMIT_MSG:-ручной запуск}" | head -n 1 | esc)
+          author=$(printf '%s' "$AUTHOR" | esc)
+          text=$(printf '<b>%s</b> · %s\n<code>%s</code> %s\nАвтор: %s\n<a href="%s">Прогон</a> · <a href="%s">Сайт</a>' \
+            "$head" "$REPO" "${SHA:0:7}" "$title" "$author" "$RUN_URL" "$SITE")
+          curl -fsS --retry 3 -o /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" \
+            --data-urlencode "chat_id=$CHAT_ID" \
+            --data-urlencode "text=$text" \
+            -d parse_mode=HTML \
+            -d disable_web_page_preview=true
